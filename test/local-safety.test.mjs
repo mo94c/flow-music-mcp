@@ -8,21 +8,19 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 
-// Isolate even the profile and folder constants before importing application code.
+// Keep file operations under the temporary fixture directory.
 const originalEnv = { ...process.env };
 const root = mkdtempSync(join(tmpdir(), "flow-local-"));
 test.after(() => rmSync(root, { force: true, recursive: true }));
 process.env.HOME = process.env.USERPROFILE = root;
 process.env.FLOW_MUSIC_OUTPUT_DIR = join(root, "music");
-process.env.FLOW_PROFILE_DIR = process.env.FLOW_MUSIC_PROFILE_DIR = join(root, "unrelated");
-const { PROFILE_DIR, DOWNLOAD_DIR, requireFlowPage } = await import("../dist/chrome.js");
+const { DOWNLOAD_DIR, requireFlowPage } = await import("../dist/chrome.js");
 const { projectDir, saveTrack } = await import("../dist/files.js");
 const { FlowMusicManager } = await import("../dist/queue.js");
 const { parseTrack } = await import("../dist/inputs.js");
 const { confirmInClient } = await import("../dist/approval.js");
 
-test("profile ignores shared settings and submissions require the Flow origin", () => {
-  assert.equal(PROFILE_DIR, join(root, ".flow-music-local", "chrome-profile"));
+test("submissions require the Flow origin", () => {
   assert.throws(() => requireFlowPage({ url: () => "https://www.flowmusic.app.example.org/session" }));
   requireFlowPage({ url: () => "https://www.flowmusic.app/session" });
 });
@@ -101,7 +99,7 @@ test("only an affirmative form answer is accepted", async () => {
   await assert.rejects(confirm("Approve?"), /cannot show approval/);
 });
 
-test("MCP user can decline a generation before Chrome starts", async t => {
+test("MCP user can decline a generation before connecting to Chrome", async t => {
   const client = new Client({ name: "check", version: "1" }, { capabilities: { elicitation: { form: {} } } });
   let form;
   client.setRequestHandler(ElicitRequestSchema, async request => {
@@ -135,7 +133,7 @@ test("a download comes from its own tab and unrelated files stay put", { timeout
   mkdirSync(DOWNLOAD_DIR, { recursive: true });
   const dir = projectDir("offline");
   mkdirSync(dir, { recursive: true });
-  const context = await chromium.launchPersistentContext(PROFILE_DIR, {
+  const context = await chromium.launchPersistentContext(join(root, "test-profile"), {
     executablePath, env: originalEnv, headless: true, chromiumSandbox: true,
     downloadsPath: DOWNLOAD_DIR, acceptDownloads: true, serviceWorkers: "block",
   });

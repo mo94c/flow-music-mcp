@@ -5,7 +5,7 @@ import { basename, join } from "node:path";
 import { promisify } from "node:util";
 import type { Locator, Page } from "playwright-core";
 import { FLOW_MUSIC_ORIGIN, installNoAutoplayGuard, requireFlowPage } from "./chrome.js";
-import { formatLengthInput, newSessionFast, type SongCard } from "./driver.js";
+import { formatLengthInput, isNewSideChat, newSessionFast, type SongCard } from "./driver.js";
 import type { TrackInput } from "./inputs.js";
 
 type Reference = Extract<TrackInput, { audio_path: string }>;
@@ -62,9 +62,11 @@ export async function withReference<T>(track: Reference, use: (file: string) => 
   }
 }
 
-export async function submitProducer(page: Page, track: TrackInput, title: string) {
-  page.setDefaultTimeout(20000);
-  await installNoAutoplayGuard(page);
+export async function submitProducer(page: Page, track: TrackInput, title: string, keepOpen = false) {
+  if (!keepOpen) {
+    page.setDefaultTimeout(20000);
+    await installNoAutoplayGuard(page);
+  }
   const chat = page.getByRole("textbox", { name: "Chat message", exact: true });
   const send = async (attachment?: Locator, rejection?: Locator) => {
     await chat.waitFor();
@@ -89,12 +91,18 @@ export async function submitProducer(page: Page, track: TrackInput, title: strin
     requireFlowPage(page);
     await chat.fill(message);
     const button = page.getByRole("button", { name: "Send message", exact: true });
-    await checkUpload(button.click({ trial: true, timeout: 60000 }));
+    await checkUpload(button.and(page.locator(":enabled")).waitFor({ state: "visible", timeout: 60000 }));
+    if (await chat.inputValue() !== message || !await button.isEnabled()) {
+      throw new Error("The Producer draft changed or is not ready. No message sent.");
+    }
     if (attachment && !await attachment.isVisible()) throw new Error("Attachment lost before submission.");
     requireFlowPage(page);
-    await button.click();
-    await page.waitForURL(url => /^\/session\/[0-9a-f-]{36}$/i.test(url.pathname) && url.searchParams.get("side") === "1", { waitUntil: "commit", timeout: 30000 });
-    await page.locator("main").getByText(message, { exact: true }).first().waitFor({ timeout: 30000 });
+    if (!isNewSideChat(page) || !await page.getByRole("button", { name: "Side chat options", exact: true }).isVisible()) {
+      throw new Error("The side chat changed. No message sent.");
+    }
+    await button.dispatchEvent("click");
+    // A long brief may render collapsed. Wait for the new conversation, not the full text.
+    await page.waitForURL(url => url.origin === FLOW_MUSIC_ORIGIN && /^\/session\/[0-9a-f-]{36}$/i.test(url.pathname) && url.searchParams.get("side") === "1", { waitUntil: "commit", timeout: 30000 });
   };
 
   await newSessionFast(page);
@@ -155,6 +163,6 @@ export async function waitForResult(page: Page, sourceId?: string): Promise<Song
   const link = result.locator('a[href*="/song/"]').first();
   const url = new URL((await link.getAttribute("href"))!, FLOW_MUSIC_ORIGIN);
   const id = url.pathname.match(/^\/song\/([0-9a-f-]{36})$/i)?.[1];
-  if (!id || id === sourceId) throw new Error("Could not identify the new song.");
+  if (url.origin !== FLOW_MUSIC_ORIGIN || !id || id === sourceId) throw new Error("Could not identify the new song.");
   return { id, url: url.href, title: (await link.innerText()).trim(), hasMoreBtn: true };
 }

@@ -10,10 +10,10 @@ const HELP = `fast-flow-music-mcp — Fast local MCP server & CLI for Google Flo
 
 Usage:
   fast-flow-music-mcp                         Start MCP stdio server (default)
-  fast-flow-music-mcp setup [options]         Guided first-time setup (Chrome login + MCP config)
+  fast-flow-music-mcp setup [options]         Check the existing Chrome session and show MCP config
     --check                                   Diagnostics only (non-interactive)
     --install <client>                        Auto-register in: claude-desktop | cursor | antigravity
-  fast-flow-music-mcp login                   Open Flow Music in Chrome to sign in
+  fast-flow-music-mcp login                   Check sign-in once in the existing Flow Music tab
   fast-flow-music-mcp status [--detailed]     Show Flow Music session, model, credits, and queue
   fast-flow-music-mcp songs [library|session] List songs in your library or active session
   fast-flow-music-mcp download <project> [--format wav|mp3|m4a|stems] <idOrTitle...>

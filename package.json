@@ -2,7 +2,7 @@
   "name": "fast-flow-music-mcp",
   "version": "0.1.0",
   "private": true,
-  "description": "Local Flow Music MCP and CLI with an isolated Chrome profile and user approval before generation",
+  "description": "Local Flow Music MCP and CLI for an existing Chrome session with user approval before generation",
   "license": "MIT",
   "type": "module",
   "main": "dist/index.js",

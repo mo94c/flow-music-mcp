@@ -2,13 +2,12 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "playwright-core";
-import { OUTPUT_ROOT, getMusicPage, requireFlowPage } from "./chrome.js";
+import { OUTPUT_ROOT, getMusicPage, requireFlowPage, takePreparedTab } from "./chrome.js";
 import {
   downloadSongFast,
   getMusicState,
   listSongsFast,
   newSessionFast,
-  silencePlayerFast,
   snapshotSessionSongs,
   type AudioFormat,
   type SongCard,
@@ -126,6 +125,10 @@ export class FlowMusicManager {
       error: j.error,
       timings: j.timings,
     };
+  }
+
+  async open(allowNewTab: boolean) {
+    return this.uiLock.run(() => getMusicState(false, allowNewTab));
   }
 
   async status(detailed = false) {
@@ -263,6 +266,7 @@ export class FlowMusicManager {
     project: string,
     songs: string[],
     format: AudioFormat = "wav",
+    sessionOnly = false,
   ): Promise<{ dir: string; files: string[] }> {
     if (this.activeCount > 0) {
       throw new Error("Generations are active; wait for them to finish before downloading existing songs.");
@@ -277,11 +281,11 @@ export class FlowMusicManager {
       const saved = await this.uiLock.run(async () => {
         const page = await getMusicPage();
         // Check current page first; if not found, check library
-        let list = await snapshotSessionSongs(page);
+        const list = await snapshotSessionSongs(page);
         const matchSong = (s: SongCard) =>
           s.id.toLowerCase() === needle.toLowerCase() || s.title.toLowerCase().startsWith(needle.toLowerCase());
         let found = list.songs.find(matchSong);
-        if (!found) {
+        if (!found && !sessionOnly) {
           const lib = await listSongsFast(page, "library");
           found = lib.find(matchSong);
         }
@@ -334,16 +338,22 @@ export class FlowMusicManager {
 
   private async runProducer(job: Job, track: TrackInput, t0: number) {
     // A dedicated chat keeps concurrent results separate even when titles change.
-    const page = await this.uiLock.run(async () => {
+    const { page, keepOpen } = await this.uiLock.run(async () => {
       job.timings.uiWaitMs = Date.now() - t0;
       const host = await getMusicPage();
       requireFlowPage(host);
-      return host.context().newPage();
+      if (takePreparedTab(host)) {
+        const chat = host.getByRole("textbox", { name: "Chat message", exact: true });
+        if (await chat.isVisible() && await chat.inputValue()) throw new Error("Save the current draft first.");
+        return { page: host, keepOpen: true };
+      }
+      // A work tab shares the selected session and leaves other drafts intact.
+      return { page: await host.context().newPage(), keepOpen: false };
     });
     try {
       job.progress = "submitting";
       job.note = "Producer interprets model, timing, seed and edit instructions as requests.";
-      await submitProducer(page, track, job.songTitle);
+      await submitProducer(page, track, job.songTitle, keepOpen);
       job.timings.submitMs = Date.now() - t0;
       const renderStart = Date.now();
       job.status = "rendering";
@@ -359,7 +369,7 @@ export class FlowMusicManager {
       await this.finalizeDownload(job, song, page);
     } finally {
       if (/\/session\/[0-9a-f-]{36}/i.test(page.url())) job.sessionUrl = page.url();
-      await page.close().catch(() => {});
+      if (!keepOpen) await page.close().catch(() => {});
       void this.pump();
     }
   }
@@ -387,7 +397,6 @@ export class FlowMusicManager {
 
       const release = await this.uiLock.acquire();
       try {
-        await silencePlayerFast(page);
         const saved = await downloadSongFast(page, song.id, stem, format, release);
         job.files = saved;
       } finally {

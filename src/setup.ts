@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { OUTPUT_ROOT, PROFILE_DIR, findChromeExecutable, getMusicPage } from "./chrome.js";
+import { OUTPUT_ROOT, FLOW_MUSIC_URL } from "./chrome.js";
 import { getMusicState } from "./driver.js";
 
 interface ClientTarget {
@@ -59,26 +59,11 @@ export async function runSetup(argv: string[]): Promise<void> {
   const nodeMajor = Number(process.versions.node.split(".")[0]);
   console.log(`[${nodeMajor >= 20 ? "OK" : "WARN"}] Node.js v${process.versions.node}`);
 
-  const chrome = findChromeExecutable();
-  if (!chrome) {
-    console.error("[FAIL] Google Chrome not found. Install Chrome or set FLOW_MUSIC_CHROME_PATH.");
-    process.exitCode = 1;
-    return;
-  }
-  console.log(`[OK] Chrome         : ${chrome}`);
-  console.log(`[INFO] Chrome profile : ${PROFILE_DIR}`);
-  console.log(`[INFO] Output folder  : ${OUTPUT_ROOT}`);
-
+  console.log("[INFO] Browser: existing Chrome session only");
+  console.log("[INFO] Output folder: " + OUTPUT_ROOT);
   if (!checkOnly) {
-    await getMusicPage();
-    const deadline = Date.now() + 5 * 60_000;
-    let state = await getMusicState(false);
-    if (!state.signedIn) console.log("Sign in to Google Flow Music in the dedicated Chrome window.");
-    while (!state.signedIn && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-      state = await getMusicState(false).catch(() => state);
-    }
-    if (!state.signedIn) throw new Error("Timed out waiting for Flow Music sign-in.");
+    const state = await getMusicState(false);
+    if (!state.signedIn) throw new Error("Sign in at " + FLOW_MUSIC_URL + " in your existing tab and try again.");
     console.log("[OK] Flow Music is signed in.");
   }
 

@@ -1,4 +1,6 @@
-import { closeSync, constants, lstatSync, openSync, readSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import type { Download } from "playwright-core";
+import { closeSync, constants, lstatSync, mkdirSync, openSync, readSync, rmSync } from "node:fs";
 import { copyFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { DOWNLOAD_DIR, OUTPUT_ROOT } from "./chrome.js";
@@ -41,7 +43,22 @@ export function projectDir(project: string): string {
   return dir;
 }
 
-// Use only Playwright's own temporary file. Keep stem archives intact.
+// Copy just the event's file. Leave Chrome's own download and settings alone.
+export async function saveDownload(download: Pick<Download, "saveAs">, targetStem: string, format: AudioFormat): Promise<string> {
+  for (const dir of [dirname(DOWNLOAD_DIR), DOWNLOAD_DIR]) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (!lstatSync(dir).isDirectory()) throw new Error("Expected a private download directory.");
+  }
+  const staged = join(DOWNLOAD_DIR, randomUUID());
+  try {
+    await download.saveAs(staged);
+    return await saveTrack(staged, targetStem, format);
+  } finally {
+    rmSync(staged, { force: true });
+  }
+}
+
+// Keep stem archives intact.
 export async function saveTrack(source: string, targetStem: string, format: AudioFormat): Promise<string> {
   const dir = dirname(targetStem);
   if (dirname(resolve(source)) !== DOWNLOAD_DIR || !lstatSync(source).isFile()) {

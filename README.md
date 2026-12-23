@@ -1,6 +1,6 @@
 # Flow Music MCP for local use
 
-This unofficial fork of [maximhar/flow-music-mcp](https://github.com/maximhar/flow-music-mcp/tree/a38ac3bc379f7f6615d1e2b88cdc2c46042e4199) starts from commit `a38ac3b`. It automates Google Flow Music through a dedicated Chrome profile. It requests Lyria 4 in Producer chat. Check the finished song in Flow to confirm the actual model, length and edits.
+This unofficial fork of [maximhar/flow-music-mcp](https://github.com/maximhar/flow-music-mcp/tree/a38ac3bc379f7f6615d1e2b88cdc2c46042e4199) starts from commit `a38ac3b`. It connects to a running Chrome profile and uses its signed-in Google Flow Music session. It requests Lyria 4 in Producer chat. Check the finished song in Flow to confirm the actual model, length and edits.
 
 ## Getting started
 
@@ -12,22 +12,28 @@ npm run build
 node dist/index.js setup --check
 ```
 
-The check prints the profile location, output folder and MCP configuration without opening Chrome or registering a server. To use the service, run `node dist/index.js login` and sign in to Flow Music in the dedicated window. Use one client at a time. Close the CLI before starting the MCP server so they do not compete for the profile.
+The check prints the output folder and MCP configuration without connecting to Chrome or registering a server.
+
+1. Open [Flow Music](https://www.flowmusic.app/session) in your usual Chrome profile and sign in there.
+2. In Chrome 144 or newer, visit `chrome://inspect/#remote-debugging` and enable remote debugging if you trust this local MCP. This grants access across the profile. See [Chrome's instructions](https://developer.chrome.com/blog/chrome-devtools-mcp-debug-your-browser-session).
+3. Use `music_status` in your MCP client and allow the connection when Chrome prompts. The connection is shared within the running server. Each new connection asks again. The optional CLI `login` command checks once and exits.
+4. Use `music_open` to reserve the current Flow Music tab for the next track. To allow one new tab when none exists, pass `allow_new_tab: true`. Keep that tab open until the job finishes. Disable remote debugging when you finish using it.
 
 For an MCP client, use `node` as the command and the absolute path to `dist/index.js` as its sole argument. The MCP client must support form elicitation to approve paid operations. The interactive CLI also supports generation.
 
 ## Local safeguards
 
-- Chrome uses `~/.flow-music-local/chrome-profile`. This fork never attaches to a running browser's debugging port. Reserve this profile for Flow Music.
+- The server never launches Chrome, creates a profile or loops waiting for login. Use a single Flow Music tab or focus the one to use. Without a reserved tab, generation uses a temporary work tab in the same profile. Existing library and new session commands navigate the selected Flow Music tab.
 - The server asks for approval before submitting a batch, uploading a reference, requesting a remix, retrying selected jobs or requesting stems. Review the entire batch and any file paths. The CLI asks you to type `YES` at a terminal. A missing or declined confirmation stops the operation.
 - Automatic retries are disabled. The queue runs one generation at a time by default. Approval covers the listed requests. Google sets the cost and the server cannot enforce a numeric credit limit. If a submission is interrupted, check the session in Flow before spending credits again.
-- Downloads come from the initiating tab. The server checks the file format and saves a new file under the chosen project. Existing names receive a numeric suffix. Stem archives stay zipped. The server never scans your regular Downloads folder.
+- Downloads come from the initiating tab. Chrome keeps the original download. When Chrome reports its completed path, the server checks the file format and saves a new copy under the chosen project. If the browser omits the path, check the original in Chrome. Existing names receive a numeric suffix. Stem archives stay zipped. The server never scans your regular Downloads folder.
 - Output defaults to `~/flow-music-out`. To change it, create a Git-ignored `flow-music.local.json` in the repository root with an absolute path, for example `{"outputDir":"D:/Audio/Flow Music"}`. The `FLOW_MUSIC_OUTPUT_DIR` environment variable takes precedence. Choose a trusted local folder for your own audio, outside source control.
 
 ## Tools
 
 | Tool | Purpose |
 | --- | --- |
+| `music_open` | Select a Flow Music tab for the next track. Opening a missing tab requires explicit opt-in. |
 | `music_status` | Check the account, queue and optional credit balance. |
 | `music_generate` | Request tracks from text or a local audio reference. |
 | `music_remix` | Request a cover, extension or replacement on an existing Flow song. |
@@ -35,7 +41,7 @@ For an MCP client, use `node` as the command and the absolute path to `dist/inde
 | `music_cancel` | Cancel a queued request before submission. |
 | `music_retry` | Ask to resubmit specific failed or cancelled jobs by ID. If a song was generated, use `music_download`. |
 | `music_songs` | List the library or current session. |
-| `music_download` | Save an existing song by ID or title prefix as WAV, MP3, M4A or a stems ZIP. |
+| `music_download` | Save an existing song by ID or title prefix as WAV, MP3, M4A or a stems ZIP. Set `session_only` to stay on the current page. |
 | `music_new_session` | Start a new Producer chat. |
 
 ## Audio references and remixes
@@ -78,4 +84,4 @@ Use `music_remix` with an existing Flow `song_id` from `music_songs` or a comple
 
 ## Local verification
 
-`node --test test/local-safety.test.mjs` after building checks the approval paths and local file handling. The browser check uses a temporary Chrome profile, an intercepted fixture page and a local audio blob. It does not sign in, submit music or verify the live Flow interface.
+`node --test test/reuse-chrome.test.mjs` checks connection behavior using mocks without touching Chrome. `node --test test/local-safety.test.mjs` after building checks the approval paths and local file handling. The browser check uses a temporary Chrome profile, an intercepted fixture page and a local audio blob. It does not sign in, submit music or verify the live Flow interface.

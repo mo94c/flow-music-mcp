@@ -35,6 +35,19 @@ async function reply(work: () => unknown): Promise<ToolResult> {
 }
 
 server.registerTool(
+  "music_open",
+  {
+    title: "Open Flow Music in running Chrome",
+    description: "Only on request, reuse an existing Flow Music tab or open one in the running Chrome profile. Never start a browser. Check sign-in without submitting a song.",
+    inputSchema: {
+      allow_new_tab: z.boolean().default(false).describe("Open one tab if none exists, only with permission. The next generation uses the selected Flow tab."),
+    },
+    annotations: { destructiveHint: false, openWorldHint: true },
+  },
+  ({ allow_new_tab }) => reply(() => manager.open(allow_new_tab)),
+);
+
+server.registerTool(
   "music_status",
   {
     title: "Flow Music session & queue status",
@@ -136,11 +149,12 @@ server.registerTool(
     inputSchema: {
       project: z.string().min(1).describe("Output folder name."),
       songs: z.array(z.string().min(1)).min(1).max(30).describe("Song IDs or title prefixes from music_songs."),
+      session_only: z.boolean().default(false).describe("Stay on this tab's current Flow page, even if the song cannot be found."),
       format: z.enum(["wav", "mp3", "m4a", "stems"]).default("wav"),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
-  ({ project, songs, format }) => reply(() => manager.downloadExisting(project, songs, format)),
+  ({ project, songs, format, session_only }) => reply(() => manager.downloadExisting(project, songs, format, session_only)),
 );
 
 server.registerTool(
