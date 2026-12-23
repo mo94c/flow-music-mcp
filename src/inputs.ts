@@ -18,14 +18,14 @@ export const composeSchema = z.strictObject({
     .enum(["wav", "mp3", "m4a", "stems"])
     .default("wav")
     .describe("Download format: 'wav' (lossless default), 'mp3', 'm4a', or 'stems'."),
-  retries: z.number().int().min(0).max(3).default(1).describe("Auto-retries if Flow Music reports a transient generation error."),
+  retries: z.literal(0).default(0).describe("Automatic retries are disabled."),
 });
 
 const advancedFields = {
   prompt: z.string().trim().min(1).describe("Describe the music to generate."),
   title: composeSchema.shape.title,
   format: composeSchema.shape.format,
-  retries: composeSchema.shape.retries.default(0).describe("Automatic retries on transient generation errors (default 0)."),
+  retries: composeSchema.shape.retries,
 };
 
 function isLocalPath(path: string): boolean {

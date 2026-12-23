@@ -1,24 +1,42 @@
-# fast-flow-music-mcp
+# Flow Music MCP for local use
 
-Fast, lean local MCP server & CLI for **Google Flow Music** (`https://www.flowmusic.app/`, powered by **Lyria 4**).
+This unofficial fork of [maximhar/flow-music-mcp](https://github.com/maximhar/flow-music-mcp/tree/a38ac3bc379f7f6615d1e2b88cdc2c46042e4199) starts from commit `a38ac3b`. It automates Google Flow Music through a dedicated Chrome profile. It requests Lyria 4 in Producer chat. Check the finished song in Flow to confirm the actual model, length and edits.
 
-Mirrors `fast-flow-mcp` and shares the same signed-in Flow Chrome CDP session (`127.0.0.1:9333`) on its own `flowmusic.app` tab:
+## Getting started
 
-- **Silent no-autoplay guard:** Patches `HTMLMediaElement.prototype.play` + live `AudioContext.prototype.resume` and auto-pauses the player so generated tracks never autoplay out loud.
-- **Producer chat** opens one side chat per job. Each job checks its submitted message and finds the resulting song by UUID within that conversation. The requested title still determines the local filename.
-- **Lossless WAV / MP3 / M4A / Stems downloads:** Event-driven CDP downloads (`Browser.downloadWillBegin` + `Browser.downloadProgress`) with magic-byte extension verification.
-- **Concurrent queue:** Runs up to `FLOW_MUSIC_CONCURRENCY` (default `3`, max `6`) simultaneous generations in parallel.
+Install Node.js 20 or newer and Google Chrome. FFmpeg is needed for local excerpts. From the repository directory, run the following commands.
 
-## MCP Tools
+```sh
+npm ci --ignore-scripts
+npm run build
+node dist/index.js setup --check
+```
 
-- `music_status` — check session, signed-in account, model, optional credit balance, and queue state.
-- `music_generate` — queue 1–50 Producer tracks or attach `audio_path` as described below (`prompt`, `title?`, `instrumental?`, `lyrics?`, `model?`, `bpm?`, `length?`, `seed?`, `format?` (`wav`|`mp3`|`m4a`|`stems`), `retries?`).
-- `music_remix` — create covers, replace a region or extend an existing Flow song by UUID.
-- `music_wait` — wait up to 40s for jobs to complete and return downloaded file paths + timings.
-- `music_cancel` / `music_retry` — manage queued/failed jobs.
-- `music_songs` — list songs in your Flow Music library or active session.
-- `music_download` — download existing songs (0 credits) by UUID or title prefix.
-- `music_new_session` — start a clean studio session.
+The check prints the profile location, output folder and MCP configuration without opening Chrome or registering a server. To use the service, run `node dist/index.js login` and sign in to Flow Music in the dedicated window. Use one client at a time. Close the CLI before starting the MCP server so they do not compete for the profile.
+
+For an MCP client, use `node` as the command and the absolute path to `dist/index.js` as its sole argument. The MCP client must support form elicitation to approve paid operations. The interactive CLI also supports generation.
+
+## Local safeguards
+
+- Chrome uses `~/.flow-music-local/chrome-profile`. This fork never attaches to a running browser's debugging port. Reserve this profile for Flow Music.
+- The server asks for approval before submitting a batch, uploading a reference, requesting a remix, retrying selected jobs or requesting stems. Review the entire batch and any file paths. The CLI asks you to type `YES` at a terminal. A missing or declined confirmation stops the operation.
+- Automatic retries are disabled. The queue runs one generation at a time by default. Approval covers the listed requests. Google sets the cost and the server cannot enforce a numeric credit limit. If a submission is interrupted, check the session in Flow before spending credits again.
+- Downloads come from the initiating tab. The server checks the file format and saves a new file under the chosen project. Existing names receive a numeric suffix. Stem archives stay zipped. The server never scans your regular Downloads folder.
+- Output defaults to `~/flow-music-out`. To change it, create a Git-ignored `flow-music.local.json` in the repository root with an absolute path, for example `{"outputDir":"D:/Audio/Flow Music"}`. The `FLOW_MUSIC_OUTPUT_DIR` environment variable takes precedence. Choose a trusted local folder for your own audio, outside source control.
+
+## Tools
+
+| Tool | Purpose |
+| --- | --- |
+| `music_status` | Check the account, queue and optional credit balance. |
+| `music_generate` | Request tracks from text or a local audio reference. |
+| `music_remix` | Request a cover, extension or replacement on an existing Flow song. |
+| `music_wait` | Get results and output paths in the same server process. |
+| `music_cancel` | Cancel a queued request before submission. |
+| `music_retry` | Ask to resubmit specific failed or cancelled jobs by ID. If a song was generated, use `music_download`. |
+| `music_songs` | List the library or current session. |
+| `music_download` | Save an existing song by ID or title prefix as WAV, MP3, M4A or a stems ZIP. |
+| `music_new_session` | Start a new Producer chat. |
 
 ## Audio references and remixes
 
@@ -57,14 +75,7 @@ Use `music_remix` with an existing Flow `song_id` from `music_songs` or a comple
 
 - **Cover** reinterprets the whole track. Strength runs from 0 (similar) to 1 (different) in 0.01 increments, default 0.5.
 - **Replace** edits a single selection. **Extend** starts at a selected point and generates until the specified end, so the existing tail can change. Both times are absolute seconds in 0.1-second steps. Producer now receives these boundaries and cover strength in the prompt. Verify the resulting edit by ear because Flow no longer exposes the old timeline controls here.
-- Remixes accept an optional `seed`. Both new routes accept `title`, `format` and `retries` (default 0). They use separate guarded tabs, share the queue and close their own tabs on completion. Follow jobs with `music_wait` on the same server process. Inspect any failed session before retrying to avoid duplicate charges.
-- CLI usage is `node dist/index.js generate <project> '<tracks JSON array>'` for all modes. After rebuilding, restart any running stdio client connection to discover the new schema. Run `npm test` for local checks without Flow credits.
 
-## Build & CLI
+## Local verification
 
-```bash
-npm install
-npm run build
-node dist/index.js status --detailed
-node dist/index.js songs library
-```
+`node --test test/local-safety.test.mjs` after building checks the approval paths and local file handling. The browser check uses a temporary Chrome profile, an intercepted fixture page and a local audio blob. It does not sign in, submit music or verify the live Flow interface.

@@ -1,44 +1,31 @@
-import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
-import { chromium, type Browser, type CDPSession, type Page } from "playwright-core";
+import { isAbsolute, join, resolve } from "node:path";
+import { chromium, type BrowserContext, type Page } from "playwright-core";
 
 export const FLOW_MUSIC_URL = "https://www.flowmusic.app/session";
 export const FLOW_MUSIC_ORIGIN = "https://www.flowmusic.app";
-const FLOW_MUSIC_HOSTS = /^https:\/\/(www\.)?flowmusic\.app(\/|$)/i;
 
-export const HOME_DIR = process.env.FAST_FLOW_MUSIC_HOME ?? join(homedir(), ".fast-flow-music-mcp");
-
-function resolveProfileDir(): string {
-  if (process.env.FLOW_MUSIC_PROFILE_DIR) return process.env.FLOW_MUSIC_PROFILE_DIR;
-  if (process.env.FLOW_PROFILE_DIR) return process.env.FLOW_PROFILE_DIR;
-  // Share the existing signed-in Google Flow Chrome profile when available so one login serves both MCPs.
-  const flowOwn = join(homedir(), ".fast-flow-mcp", "chrome-profile");
-  const flowLegacy = join(homedir(), ".flow-mcp", "chrome-profile");
-  const own = join(HOME_DIR, "chrome-profile");
-  if (existsSync(flowOwn)) return flowOwn;
-  if (existsSync(flowLegacy)) return flowLegacy;
-  return own;
-}
-
-function resolveOutputRoot(): string {
-  if (process.env.FLOW_MUSIC_OUTPUT_DIR) return process.env.FLOW_MUSIC_OUTPUT_DIR;
-  return join(homedir(), "flow-music-out");
-}
-
-export const PROFILE_DIR = resolveProfileDir();
+// This fork owns this profile. Never discover other MCP profiles or attach to a port.
+const HOME_DIR = join(homedir(), ".flow-music-local");
+export const PROFILE_DIR = join(HOME_DIR, "chrome-profile");
 export const DOWNLOAD_DIR = join(HOME_DIR, "downloads");
-export const OUTPUT_ROOT = resolveOutputRoot();
-export const CDP_PORT = Number(
-  process.env.FLOW_MUSIC_CDP_PORT ?? process.env.FLOW_CDP_PORT ?? process.env.FLOW_MCP_CDP_PORT ?? 9333,
-);
-const CDP_URL = `http://127.0.0.1:${CDP_PORT}`;
+
+// Resolve local settings beside the build, independent of the client's workspace.
+function outputRoot(): string {
+  const local = new URL("../flow-music.local.json", import.meta.url);
+  const configured = process.env.FLOW_MUSIC_OUTPUT_DIR ??
+    (existsSync(local) ? JSON.parse(readFileSync(local, "utf8")).outputDir : undefined);
+  if (configured === undefined) return join(homedir(), "flow-music-out");
+  if (typeof configured !== "string" || !isAbsolute(configured)) {
+    throw new Error("Set an absolute output directory for Flow Music.");
+  }
+  return resolve(configured);
+}
+export const OUTPUT_ROOT = outputRoot();
 
 const CHROME_PATHS = [
   process.env.FLOW_MUSIC_CHROME_PATH,
-  process.env.FLOW_CHROME_PATH,
-  process.env.FLOW_MCP_CHROME,
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   "/Applications/Chromium.app/Contents/MacOS/Chromium",
   "/usr/bin/google-chrome",
@@ -64,92 +51,38 @@ export function chromeExecutable(): string {
   return found;
 }
 
-export async function cdpUp(): Promise<boolean> {
-  try {
-    const res = await fetch(`${CDP_URL}/json/version`, { signal: AbortSignal.timeout(1200) });
-    return res.ok;
-  } catch {
-    return false;
+let opening: Promise<BrowserContext> | undefined;
+let cachedPage: Page | undefined;
+
+async function launch(): Promise<BrowserContext> {
+  for (const dir of [HOME_DIR, PROFILE_DIR, DOWNLOAD_DIR]) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (lstatSync(dir).isSymbolicLink()) throw new Error("Expected a dedicated local directory: " + dir);
   }
+  const context = await chromium.launchPersistentContext(PROFILE_DIR, {
+    executablePath: chromeExecutable(),
+    headless: false,
+    chromiumSandbox: true,
+    acceptDownloads: true,
+    downloadsPath: DOWNLOAD_DIR,
+  });
+  context.once("close", () => {
+    opening = undefined;
+    cachedPage = undefined;
+  });
+  return context;
 }
 
-function enforceDownloadPrefs(): void {
-  const file = join(PROFILE_DIR, "Default", "Preferences");
-  try {
-    mkdirSync(join(PROFILE_DIR, "Default"), { recursive: true });
-    const prefs = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
-    prefs.download = { ...prefs.download, prompt_for_download: false, default_directory: DOWNLOAD_DIR, directory_upgrade: true };
-    prefs.savefile = { ...prefs.savefile, default_directory: DOWNLOAD_DIR };
-    prefs.profile ??= {};
-    prefs.profile.default_content_setting_values = { ...prefs.profile.default_content_setting_values, automatic_downloads: 1 };
-    writeFileSync(file, JSON.stringify(prefs));
-  } catch (err) {
-    console.error(`[fast-flow-music] Could not set download preferences in ${file}: ${err}`);
+export function requireFlowPage(page: Page): void {
+  if (new URL(page.url()).origin !== FLOW_MUSIC_ORIGIN) {
+    throw new Error("Open the signed-in Flow Music session before continuing.");
   }
-}
-
-export async function launchChrome(): Promise<void> {
-  const chromePath = chromeExecutable();
-  mkdirSync(PROFILE_DIR, { recursive: true });
-  mkdirSync(DOWNLOAD_DIR, { recursive: true });
-  enforceDownloadPrefs();
-  const child = spawn(
-    chromePath,
-    [
-      `--user-data-dir=${PROFILE_DIR}`,
-      `--remote-debugging-port=${CDP_PORT}`,
-      "--no-first-run",
-      "--no-default-browser-check",
-      FLOW_MUSIC_URL,
-    ],
-    { detached: true, stdio: "ignore" },
-  );
-  child.unref();
-  for (let i = 0; i < 40; i++) {
-    if (await cdpUp()) return;
-    await new Promise((r) => setTimeout(r, 400));
-  }
-  throw new Error(`Chrome started but CDP port ${CDP_PORT} did not open. Check if another process is using port ${CDP_PORT}.`);
-}
-
-let browser: Browser | null = null;
-let cachedPage: Page | null = null;
-let downloadSession: Promise<CDPSession> | null = null;
-
-export async function getDownloadSession(): Promise<CDPSession> {
-  const b = await getBrowser();
-  downloadSession ??= b.newBrowserCDPSession();
-  const session = await downloadSession.catch((err) => {
-    downloadSession = null;
-    throw err;
-  });
-  mkdirSync(DOWNLOAD_DIR, { recursive: true });
-  await session.send("Browser.setDownloadBehavior", {
-    behavior: "allowAndName",
-    downloadPath: DOWNLOAD_DIR,
-    eventsEnabled: true,
-  });
-  return session;
-}
-
-export async function getBrowser(): Promise<Browser> {
-  if (browser?.isConnected()) return browser;
-  browser = null;
-  cachedPage = null;
-  if (!(await cdpUp())) await launchChrome();
-  browser = await chromium.connectOverCDP(CDP_URL);
-  browser.on("disconnected", () => {
-    browser = null;
-    cachedPage = null;
-    downloadSession = null;
-  });
-  return browser;
 }
 
 // Prevents Flow Music from autoplaying newly finished tracks out loud.
 // Installed both via addInitScript (future navigations) and evaluate (already-loaded page).
 const NO_AUTOPLAY_SCRIPT = `(() => {
-  if (window.__ffmNoAutoplayInstalled) return;
+  if (location.origin !== "${FLOW_MUSIC_ORIGIN}" || window.__ffmNoAutoplayInstalled) return;
   window.__ffmNoAutoplayInstalled = true;
   window.__ffmNoAutoplay = true;
 
@@ -206,7 +139,8 @@ const NO_AUTOPLAY_SCRIPT = `(() => {
 export async function installNoAutoplayGuard(page: Page): Promise<void> {
   await page.addInitScript(NO_AUTOPLAY_SCRIPT).catch(() => {});
   await page.evaluate(NO_AUTOPLAY_SCRIPT).catch(() => {});
-  // Pause the UI player if it was already playing before we attached.
+  if (new URL(page.url()).origin !== FLOW_MUSIC_ORIGIN) return;
+  // Pause an existing Flow player without interacting with other pages.
   await page
     .evaluate(() => {
       const pauseBtn = document.querySelector('button[aria-label^="Pause"]') as HTMLElement | null;
@@ -216,36 +150,20 @@ export async function installNoAutoplayGuard(page: Page): Promise<void> {
 }
 
 export async function getMusicPage(): Promise<Page> {
-  if (cachedPage && !cachedPage.isClosed() && browser?.isConnected() && FLOW_MUSIC_HOSTS.test(cachedPage.url())) {
-    await installNoAutoplayGuard(cachedPage);
-    return cachedPage;
-  }
-  const b = await getBrowser();
-  const context = b.contexts()[0];
-  if (!context) throw new Error("Chrome has no browser context; restart the Flow Chrome window.");
-  const existing = context.pages().find((p) => FLOW_MUSIC_HOSTS.test(p.url()));
-  if (existing) {
-    await installNoAutoplayGuard(existing);
-    cachedPage = existing;
-    return existing;
-  }
+  if (cachedPage && !cachedPage.isClosed()) return cachedPage;
+  opening ??= launch().catch(error => {
+    opening = undefined;
+    throw error;
+  });
+  const context = await opening;
   const page = await context.newPage();
-  await page.addInitScript(NO_AUTOPLAY_SCRIPT).catch(() => {});
+  await page.addInitScript(NO_AUTOPLAY_SCRIPT);
   await page.goto(FLOW_MUSIC_URL, { waitUntil: "domcontentloaded", timeout: 30_000 });
-  await installNoAutoplayGuard(page);
   cachedPage = page;
   return page;
 }
 
 export async function closeBrowser(): Promise<void> {
-  cachedPage = null;
-  if (downloadSession) {
-    const s = await downloadSession.catch(() => null);
-    downloadSession = null;
-    if (s) await s.detach().catch(() => {});
-  }
-  if (browser?.isConnected()) {
-    await browser.close().catch(() => {});
-  }
-  browser = null;
+  const context = await opening?.catch(() => undefined);
+  await context?.close();
 }

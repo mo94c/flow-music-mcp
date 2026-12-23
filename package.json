@@ -1,7 +1,8 @@
 {
   "name": "fast-flow-music-mcp",
   "version": "0.1.0",
-  "description": "Fast, lean local MCP server for Google Flow Music (Lyria 4) using in-page JS, instant CDP text input, no-autoplay silencing, lossless WAV/MP3/M4A CDP downloads, and concurrent job queueing",
+  "private": true,
+  "description": "Local Flow Music MCP and CLI with an isolated Chrome profile and user approval before generation",
   "license": "MIT",
   "type": "module",
   "main": "dist/index.js",
@@ -17,11 +18,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/maximhar/flow-music-mcp.git"
+    "url": "https://github.com/mo94c/flow-music-mcp.git"
   },
-  "homepage": "https://github.com/maximhar/flow-music-mcp#readme",
+  "homepage": "https://github.com/mo94c/flow-music-mcp#readme",
   "bugs": {
-    "url": "https://github.com/maximhar/flow-music-mcp/issues"
+    "url": "https://github.com/mo94c/flow-music-mcp/issues"
   },
   "keywords": [
     "mcp",
@@ -35,7 +36,6 @@
   "scripts": {
     "build": "tsc",
     "test": "npm run build && node --test test/*.test.mjs",
-    "prepare": "npm run build",
     "start": "node dist/index.js",
     "setup": "node dist/index.js setup",
     "login": "node dist/index.js login",

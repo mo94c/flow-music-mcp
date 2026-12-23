@@ -1,12 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import type { Page } from "playwright-core";
-import { OUTPUT_ROOT, getMusicPage } from "./chrome.js";
+import { OUTPUT_ROOT, getMusicPage, requireFlowPage } from "./chrome.js";
 import {
   downloadSongFast,
   getMusicState,
-  isPolicyError,
   listSongsFast,
   newSessionFast,
   silencePlayerFast,
@@ -15,6 +14,8 @@ import {
   type SongCard,
 } from "./driver.js";
 
+import { projectDir } from "./files.js";
+import { authorize, reviewTrack, type Confirm } from "./approval.js";
 import { parseTrack, type TrackInput } from "./inputs.js";
 import { submitProducer, waitForResult } from "./advanced.js";
 export type { TrackInput } from "./inputs.js";
@@ -80,18 +81,18 @@ class AsyncMutex {
   }
 }
 
-export const projectDir = (project: string) => resolve(OUTPUT_ROOT, project.replace(/[^\w.-]+/g, "_"));
-
 export class FlowMusicManager {
   readonly concurrency: number;
   readonly pauseMs: number;
+  private readonly confirm?: Confirm;
   private jobs = new Map<string, Job>();
   private uiLock = new AsyncMutex();
   private pumping = false;
   private lastSubmitAt = 0;
 
-  constructor(opts?: { concurrency?: number; pauseMs?: number }) {
-    this.concurrency = Math.max(1, Math.min(6, opts?.concurrency ?? Number(process.env.FLOW_MUSIC_CONCURRENCY ?? 3)));
+  constructor(opts?: { concurrency?: number; pauseMs?: number; confirm?: Confirm }) {
+    this.confirm = opts?.confirm;
+    this.concurrency = Math.max(1, Math.min(6, opts?.concurrency ?? Number(process.env.FLOW_MUSIC_CONCURRENCY ?? 1)));
     this.pauseMs = Math.max(0, opts?.pauseMs ?? Number(process.env.FLOW_MUSIC_PAUSE_MS ?? 0));
   }
 
@@ -140,9 +141,15 @@ export class FlowMusicManager {
     };
   }
 
-  enqueue(project: string, tracks: TrackInput[]): { output_dir: string; jobs: ReturnType<FlowMusicManager["view"]>[] } {
+  enqueue(project: string, tracks: TrackInput[]) {
     if (!Array.isArray(tracks) || tracks.length < 1 || tracks.length > 50) throw new Error("Expected 1–50 tracks.");
-    tracks = tracks.map(parseTrack);
+    const parsed = tracks.map(parseTrack);
+    projectDir(project);
+    return this.approveBatch(project, parsed);
+  }
+
+  private async approveBatch(project: string, tracks: TrackInput[]) {
+    await authorize(this.confirm, `Submit ${tracks.length} track request(s) once?`, tracks.map(t => reviewTrack(project, t)));
     const outDir = projectDir(project);
     const onDisk = existsSync(outDir) ? readdirSync(outDir).map((f) => Number(f.match(/^track-(\d+)/)?.[1] ?? 0)) : [];
     const inQueue = this.list()
@@ -200,12 +207,19 @@ export class FlowMusicManager {
     return job;
   }
 
-  retry(ids?: string[]): Job[] {
-    const targets = ids ?? this.list().filter((j) => j.status === "failed" || j.status === "cancelled").map((j) => j.id);
+  async retry(ids: string[]): Promise<Job[]> {
+    const targets = [...new Set(ids)].map(id => {
+      const job = this.get(id);
+      if (!job || !["cancelled", "failed"].includes(job.status)) throw new Error("Select failed or cancelled jobs.");
+      if (job.songId) throw new Error("Already generated. Download the existing song instead.");
+      return { job, attempts: job.attempts };
+    });
+    if (!targets.length) throw new Error("Select at least one job.");
+    await authorize(this.confirm, "Resubmit selected jobs? Check the previous sessions for existing charges first.",
+      targets.map(({ job }) => ({ id: job.id, previousSession: job.sessionUrl, ...reviewTrack(job.project, job.params) })));
     const requeued: Job[] = [];
-    for (const id of targets) {
-      const job = this.jobs.get(id);
-      if (job && (job.status === "failed" || job.status === "cancelled")) {
+    for (const { job, attempts } of targets) {
+      if (job.attempts === attempts && (job.status === "failed" || job.status === "cancelled")) {
         job.status = "queued";
         job.error = undefined;
         job.finishedAt = undefined;
@@ -253,6 +267,7 @@ export class FlowMusicManager {
     if (this.activeCount > 0) {
       throw new Error("Generations are active; wait for them to finish before downloading existing songs.");
     }
+    if (format === "stems") await authorize(this.confirm, "Request stem downloads?", songs);
     const dir = projectDir(project);
     mkdirSync(dir, { recursive: true });
     let next = Math.max(0, ...readdirSync(dir).map((f) => Number(f.match(/^song-(\d+)/)?.[1] ?? 0))) + 1;
@@ -322,6 +337,7 @@ export class FlowMusicManager {
     const page = await this.uiLock.run(async () => {
       job.timings.uiWaitMs = Date.now() - t0;
       const host = await getMusicPage();
+      requireFlowPage(host);
       return host.context().newPage();
     });
     try {
@@ -333,19 +349,7 @@ export class FlowMusicManager {
       job.status = "rendering";
       job.progress = "generating";
       job.sessionUrl = page.url();
-      let song: SongCard;
-      try {
-        song = await waitForResult(page, "song_id" in track ? track.song_id : undefined);
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        if (reason.startsWith("Flow Music error:") && !isPolicyError(reason) && (track.retries ?? 0) > 0) {
-          track.retries = (track.retries ?? 0) - 1;
-          job.note = "Retrying after " + reason;
-          job.status = "queued";
-          return;
-        }
-        throw error;
-      }
+      const song = await waitForResult(page, "song_id" in track ? track.song_id : undefined);
       job.timings.renderMs = Date.now() - renderStart;
       job.songId = song.id;
       job.songUrl = song.url;

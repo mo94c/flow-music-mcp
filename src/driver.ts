@@ -1,16 +1,12 @@
-import { existsSync, readdirSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import type { Page } from "playwright-core";
 import {
-  DOWNLOAD_DIR,
+  requireFlowPage,
   FLOW_MUSIC_ORIGIN,
   FLOW_MUSIC_URL,
-  getDownloadSession,
   getMusicPage,
   installNoAutoplayGuard,
 } from "./chrome.js";
-import { extensionOf, moveFile, unpackArchive } from "./files.js";
+import { saveTrack } from "./files.js";
 
 export type AudioFormat = "wav" | "mp3" | "m4a" | "stems";
 
@@ -42,16 +38,8 @@ export interface SessionSnapshot {
   errors: string[];
 }
 
-const SYSTEM_DOWNLOADS = join(homedir(), "Downloads");
-const POLICY_RE = /polic|violat|safety|not allowed|guideline|copyright|prohibited|artist|blocked/i;
-const claimedDownloads = new Set<string>();
-
 export function sessionIdFromUrl(url: string): string | undefined {
   return url.match(/\/session\/([0-9a-f-]{36})/i)?.[1];
-}
-
-export function isPolicyError(reason: string): boolean {
-  return POLICY_RE.test(reason);
 }
 
 export function formatLengthInput(length: string | number): string {
@@ -108,10 +96,12 @@ export async function readCreditsFast(page: Page): Promise<number | undefined> {
 
 export async function getMusicState(detailed = false): Promise<MusicState> {
   const page = await getMusicPage();
+  if (new URL(page.url()).origin !== FLOW_MUSIC_ORIGIN) return { signedIn: false, url: FLOW_MUSIC_ORIGIN };
   await silencePlayerFast(page);
   // A fresh /session may still be redirecting when Chrome first connects.
   await page.locator('button[aria-label="Settings menu"]').or(page.getByRole("button", { name: /^(Log in|Sign up)$/i }))
     .first().waitFor({ timeout: 10000 }).catch(() => {});
+  if (new URL(page.url()).origin !== FLOW_MUSIC_ORIGIN) return { signedIn: false, url: FLOW_MUSIC_ORIGIN };
   const url = page.url();
   const quick = await page
     .evaluate(() => {
@@ -142,7 +132,7 @@ export async function getMusicState(detailed = false): Promise<MusicState> {
     interface: quick.producer ? "producer" : undefined,
   };
   if (!signedIn) {
-    state.hint = "Not signed in to Google Flow Music. Run `fast-flow-music-mcp login` (or open flowmusic.app in Flow Chrome) and sign in with Google.";
+    state.hint = "Not signed in to Google Flow Music. Run `fast-flow-music-mcp login` and sign in with Google.";
     return state;
   }
   if (detailed) {
@@ -152,6 +142,7 @@ export async function getMusicState(detailed = false): Promise<MusicState> {
 }
 
 export async function snapshotSessionSongs(page: Page): Promise<SessionSnapshot> {
+  requireFlowPage(page);
   await silencePlayerFast(page);
   return page.evaluate(() => {
     const byId = new Map<string, SongCard>();
@@ -215,35 +206,6 @@ export async function snapshotSessionSongs(page: Page): Promise<SessionSnapshot>
   });
 }
 
-function snapshotDownloadFolders(): Set<string> {
-  const seen = new Set<string>();
-  for (const dir of [DOWNLOAD_DIR, SYSTEM_DOWNLOADS]) {
-    if (!existsSync(dir)) continue;
-    for (const f of readdirSync(dir)) seen.add(`${dir}/${f}`);
-  }
-  return seen;
-}
-
-async function pollFallbackDownload(before: Set<string>, timeoutMs: number, signal: AbortSignal): Promise<string> {
-  const deadline = Date.now() + timeoutMs;
-  let stable: { path: string; size: number } | undefined;
-  while (!signal.aborted && Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 200));
-    if (signal.aborted) break;
-    for (const dir of [DOWNLOAD_DIR, SYSTEM_DOWNLOADS]) {
-      if (!existsSync(dir)) continue;
-      for (const f of readdirSync(dir)) {
-        if (before.has(`${dir}/${f}`) || f.endsWith(".crdownload") || f.startsWith(".")) continue;
-        const full = join(dir, f);
-        const size = statSync(full).size;
-        if (stable?.path === full && stable.size === size && size > 0) return full;
-        stable = { path: full, size };
-      }
-    }
-  }
-  throw new Error(signal.aborted ? "Fallback download poller aborted." : "Flow Music started the download but no file arrived.");
-}
-
 function formatMenuLabel(format: AudioFormat): RegExp {
   if (format === "wav") return /^WAV$/i;
   if (format === "mp3") return /^MP3$/i;
@@ -300,113 +262,36 @@ export async function downloadSongFast(
   format: AudioFormat = "wav",
   onStarted?: () => void,
 ): Promise<string[]> {
-  const cdp = await getDownloadSession();
-  let released = false;
-  const releaseOnce = () => {
-    if (!released) {
-      released = true;
-      onStarted?.();
-    }
-  };
-
-  let targetGuid: string | undefined;
-  let armed = false;
-  let resolveDone!: (filePath: string) => void;
-  let rejectDone!: (err: Error) => void;
-  const cdpDone = new Promise<string>((res, rej) => {
-    resolveDone = res;
-    rejectDone = rej;
-  });
-
-  const onWillBegin = (ev: { guid: string }) => {
-    if (!armed || targetGuid || claimedDownloads.has(ev.guid)) return;
-    targetGuid = ev.guid;
-    claimedDownloads.add(ev.guid);
-    releaseOnce();
-  };
-  const onProgress = (ev: { guid: string; state: string; filePath?: string }) => {
-    if (!targetGuid || ev.guid !== targetGuid) return;
-    if (ev.state === "completed") {
-      resolveDone(ev.filePath || join(DOWNLOAD_DIR, ev.guid));
-    } else if (ev.state === "canceled") {
-      rejectDone(new Error("Chrome canceled the Flow Music download."));
-    }
-  };
-  cdp.on("Browser.downloadWillBegin", onWillBegin);
-  cdp.on("Browser.downloadProgress", onProgress);
-
-  const pollAbort = new AbortController();
+  requireFlowPage(page);
+  await openMoreMenuForSong(page, songIdOrTitle);
+  const menu = page.getByRole("menuitem", { name: "Download", exact: true });
+  await menu.hover({ timeout: 5000 });
+  const item = page.getByRole("menuitem", { name: formatMenuLabel(format) });
+  if (!await item.waitFor({ state: "visible", timeout: 1500 }).then(() => true, () => false)) {
+    await menu.focus();
+    await page.keyboard.press("ArrowRight");
+  }
+  await item.waitFor({ state: "visible", timeout: 3000 });
+  requireFlowPage(page);
+  // Only the tab that initiated this specific download can complete the job.
+  const [download] = await Promise.all([
+    page.waitForEvent("download", { timeout: 45_000 }),
+    item.click({ timeout: 5000 }),
+  ]);
+  onStarted?.();
   try {
-    const beforeFiles = snapshotDownloadFolders();
-    const fmtRe = formatMenuLabel(format);
-    let triggered = false;
-    let lastErr: unknown;
-
-    for (let attempt = 0; attempt < 3 && !triggered; attempt++) {
-      try {
-        await openMoreMenuForSong(page, songIdOrTitle);
-        const dlItem = page.locator('[role="menuitem"]').filter({ hasText: /^Download$/i }).first();
-        await dlItem.waitFor({ state: "visible", timeout: 4000 });
-        await dlItem.hover();
-
-        const fmtItem = page.locator('[role="menuitem"]').filter({ hasText: fmtRe }).first();
-        const subOpened = await fmtItem.waitFor({ state: "visible", timeout: 1500 }).then(() => true, () => false);
-        if (!subOpened) {
-          await dlItem.focus().catch(() => {});
-          await page.keyboard.press("ArrowRight").catch(() => {});
-          await fmtItem.waitFor({ state: "visible", timeout: 3000 });
-        }
-
-        armed = true;
-        // Direct DOM click avoids Radix submenu hover-close on diagonal mouse travel.
-        await fmtItem.evaluate((el) => (el as HTMLElement).click());
-        triggered = true;
-      } catch (err) {
-        lastErr = err;
-        await dismissOverlaysFast(page);
-        await page.waitForTimeout(250);
-      }
-    }
-    if (!triggered) throw lastErr;
-
-    await dismissOverlaysFast(page);
-
-    // Wait briefly for downloadWillBegin so uiLock can be released while WAV streams.
-    await new Promise<void>((r) => {
-      const check = setInterval(() => {
-        if (released) {
-          clearInterval(check);
-          r();
-        }
-      }, 50);
-      setTimeout(() => {
-        clearInterval(check);
-        r();
-      }, 4000);
-    });
-    releaseOnce();
-
-    const file = await Promise.race([cdpDone, pollFallbackDownload(beforeFiles, 180_000, pollAbort.signal)]);
-    pollAbort.abort();
-    const ext = extensionOf(file);
-    if (ext === ".zip") {
-      return await unpackArchive(file, targetStem);
-    }
-    const finalExt = ext === ".bin" ? `.${format === "stems" ? "zip" : format}` : ext;
-    const target = `${targetStem}${finalExt}`;
-    moveFile(file, target);
-    return [target];
+    const file = await download.path();
+    if (!file) throw new Error("Flow did not provide a local audio file.");
+    return [await saveTrack(file, targetStem, format)];
   } finally {
-    pollAbort.abort();
-    releaseOnce();
-    cdp.off("Browser.downloadWillBegin", onWillBegin);
-    cdp.off("Browser.downloadProgress", onProgress);
-    if (targetGuid) claimedDownloads.delete(targetGuid);
-    await silencePlayerFast(page);
+    await download.delete().catch(() => {});
+    await dismissOverlaysFast(page).catch(() => {});
+    await silencePlayerFast(page).catch(() => {});
   }
 }
 
 export async function listSongsFast(page: Page, scope: "library" | "session" = "library"): Promise<SongCard[]> {
+  requireFlowPage(page);
   await dismissOverlaysFast(page);
   if (scope === "library" && !/\/library\/my-songs/i.test(page.url())) {
     await page.goto(`${FLOW_MUSIC_ORIGIN}/library/my-songs`, { waitUntil: "domcontentloaded", timeout: 30_000 });
@@ -418,13 +303,13 @@ export async function listSongsFast(page: Page, scope: "library" | "session" = "
 }
 
 export async function newSessionFast(page: Page): Promise<{ url: string }> {
-  await dismissOverlaysFast(page);
   // The unqualified /session redirects to the last conversation, including its songs.
   await page.goto(FLOW_MUSIC_URL, { waitUntil: "domcontentloaded", timeout: 30_000 });
   await page.locator('button[aria-label="Settings menu"]').waitFor({ timeout: 20000 });
   await page.waitForURL(/\/session\/[0-9a-f-]{36}/i, { timeout: 20000 });
   await page.getByRole("button", { name: "New side chat", exact: true }).last().click();
   await page.waitForURL(/\/session\?side=1/);
+  requireFlowPage(page);
   await page.getByRole("button", { name: "Side chat options" }).waitFor({ timeout: 20000 });
   await silencePlayerFast(page);
   await page.getByRole("textbox", { name: "Chat message" }).waitFor({ timeout: 20000 });

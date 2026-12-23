@@ -10,9 +10,9 @@ const song_id = "63afe335-b453-45f1-b231-c8f5deacff25";
 const cover = { prompt, song_id, mode: "cover" };
 const selection = { start_seconds: 0, end_seconds: 12.3 };
 
-test("compose preserves legacy defaults and optional fields", () => {
+test("compose defaults to one submission and preserves optional fields", () => {
   const track = { prompt, lyrics: "Hello", model: "Lyria 3 Pro", length: "2:30", bpm: 90, seed: 1 };
-  assert.deepEqual(parseTrack(track), { ...track, instrumental: false, format: "wav", retries: 1 });
+  assert.deepEqual(parseTrack(track), { ...track, instrumental: false, format: "wav", retries: 0 });
   assert.throws(() => parseTrack({ prompt, audioPath: "melody.wav" }));
   assert.throws(() => parseTrack({ prompt, clip_start_seconds: 1, clip_end_seconds: 3 }));
 });
@@ -70,7 +70,7 @@ test("cover accepts hundredths and excludes selection fields", () => {
 
 for (const mode of ["replace", "extend"]) {
   test(mode + " requires an ordered selection in 0.1 second steps", () => {
-    const track = { ...cover, mode, ...selection, seed: 10, retries: 2, format: "mp3" };
+    const track = { ...cover, mode, ...selection, seed: 10, retries: 0, format: "mp3" };
     assert.deepEqual(parseTrack(track), track);
     for (const overrides of [{ start_seconds: undefined }, { end_seconds: undefined }, { start_seconds: -1 },
       { end_seconds: 0 }, { start_seconds: 15 }, { end_seconds: 0.01 }, { strength: 0 }]) {

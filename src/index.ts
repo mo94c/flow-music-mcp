@@ -3,6 +3,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { composeSchema, referenceSchema, remixSchema } from "./inputs.js";
+import { closeBrowser } from "./chrome.js";
+import { confirmInClient } from "./approval.js";
 import { runCli } from "./cli.js";
 import { FlowMusicManager } from "./queue.js";
 
@@ -13,8 +15,10 @@ if (cliArgs.length > 0 && cliArgs[0] !== "--stdio") {
   process.exit(process.exitCode ?? 0);
 }
 
-const manager = new FlowMusicManager();
 const server = new McpServer({ name: "fast-flow-music-mcp", version: "0.1.0" });
+
+const manager = new FlowMusicManager({ confirm: confirmInClient(server) });
+server.server.onclose = () => { void closeBrowser(); };
 
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
 
@@ -47,9 +51,9 @@ server.registerTool(
 server.registerTool(
   "music_generate",
   {
-    title: "Queue fast concurrent Flow Music generations",
+    title: "Request Flow Music tracks",
     description:
-      "Queue 1-50 Flow Music tracks. Use Producer chat for text or supply audio_path for a musical reference. Optional clip_start_seconds and clip_end_seconds send only a local FFmpeg excerpt. Requests Lyria 4 by default. Model, lyrics, timing and seed are instructions to Producer, not guaranteed controls. Runs up to FLOW_MUSIC_CONCURRENCY (default 3) concurrently with instant CDP text input, silent no-autoplay playback guard, and automatic lossless WAV/MP3/M4A downloads. Returns job IDs immediately; poll with music_wait.",
+      "Review and approve a batch in the MCP client before submission. Audio references upload the full file unless both clip bounds are set. Producer receives Lyria 4, timing and seed as requests. No automatic retries. Use music_wait for results.",
     inputSchema: {
       project: z.string().min(1).describe("Output folder name under FLOW_MUSIC_OUTPUT_DIR (default ~/flow-music-out)."),
       tracks: z.array(z.union([referenceSchema, composeSchema])).min(1).max(50),
@@ -64,7 +68,7 @@ server.registerTool(
   {
     title: "Remix existing Flow Music songs",
     description:
-      "Create new songs from Flow song UUIDs. Cover uses strength (0 similar to 1 different, default 0.5). Replace or extend require start_seconds and end_seconds as absolute timeline positions. Producer interprets these as requests. Exact edit boundaries and strength are not guaranteed. These are paid generations. Use music_wait for files.",
+      "Create new songs from Flow song UUIDs. Cover uses strength (0 similar to 1 different, default 0.5). Replace or extend require start_seconds and end_seconds as absolute timeline positions. Producer interprets these as requests. Exact edit boundaries and strength are not guaranteed. Each batch requires user approval and may spend credits. Use music_wait for files.",
     inputSchema: {
       project: z.string().min(1).describe("Output folder name."),
       tracks: z.array(remixSchema).min(1).max(50),
@@ -104,11 +108,11 @@ server.registerTool(
   "music_retry",
   {
     title: "Retry failed or cancelled music jobs",
-    description: "Re-queue failed or cancelled music jobs with their original settings.",
-    inputSchema: { job_ids: z.array(z.string()).optional() },
+    description: "Request a new approval for specific failed or cancelled jobs. May incur a new charge.",
+    inputSchema: { job_ids: z.array(z.string()).min(1) },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
-  ({ job_ids }) => reply(() => ({ jobs: manager.retry(job_ids).map((j) => manager.view(j)) })),
+  ({ job_ids }) => reply(async () => ({ jobs: (await manager.retry(job_ids)).map((j) => manager.view(j)) })),
 );
 
 server.registerTool(
@@ -128,13 +132,13 @@ server.registerTool(
   "music_download",
   {
     title: "Download existing Flow Music songs",
-    description: "Download existing songs by song UUID or title prefix (0 credits) in WAV, MP3, M4A, or stems format via CDP downloads.",
+    description: "Download existing songs by song UUID or title prefix in WAV, MP3, M4A, or stems format. Stems require approval.",
     inputSchema: {
       project: z.string().min(1).describe("Output folder name."),
       songs: z.array(z.string().min(1)).min(1).max(30).describe("Song IDs or title prefixes from music_songs."),
       format: z.enum(["wav", "mp3", "m4a", "stems"]).default("wav"),
     },
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
   ({ project, songs, format }) => reply(() => manager.downloadExisting(project, songs, format)),
 );

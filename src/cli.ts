@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import { fileURLToPath } from "node:url";
-import { closeBrowser, getMusicPage } from "./chrome.js";
+import { closeBrowser } from "./chrome.js";
 import type { AudioFormat } from "./driver.js";
 import { FlowMusicManager, type TrackInput } from "./queue.js";
+import { confirmInTerminal } from "./approval.js";
 import { runSetup } from "./setup.js";
 
 const HELP = `fast-flow-music-mcp — Fast local MCP server & CLI for Google Flow Music (Lyria 4)
@@ -16,17 +17,15 @@ Usage:
   fast-flow-music-mcp status [--detailed]     Show Flow Music session, model, credits, and queue
   fast-flow-music-mcp songs [library|session] List songs in your library or active session
   fast-flow-music-mcp download <project> [--format wav|mp3|m4a|stems] <idOrTitle...>
-                                              Download existing songs (0 credits)
+                                              Download existing songs, confirm stems
   fast-flow-music-mcp new-session             Start a fresh studio session
   fast-flow-music-mcp generate <project> '<tracks json>'
-                                              Generate tracks (prompt, optional audio_path) or remix (song_id, mode, prompt)
+                                              Generate tracks or remix after interactive confirmation
 
 Environment variables:
-  FLOW_MUSIC_CONCURRENCY=3    Simultaneous generations (1-6)
+  FLOW_MUSIC_CONCURRENCY=1    Simultaneous generations (1-6)
   FLOW_MUSIC_PAUSE_MS=0       Delay between submissions in ms
-  FLOW_MUSIC_CDP_PORT=9333    Chrome remote debugging port (shares Flow Chrome by default)
-  FLOW_MUSIC_PROFILE_DIR      Chrome profile directory (reuses fast-flow profile if present)
-  FLOW_MUSIC_OUTPUT_DIR       Output directory for downloaded audio (default ~/flow-music-out)
+  FLOW_MUSIC_OUTPUT_DIR       Override flow-music.local.json with an absolute output directory
 `;
 
 export async function runCli(argv: string[]): Promise<void> {
@@ -39,19 +38,16 @@ export async function runCli(argv: string[]): Promise<void> {
     console.log("0.1.0");
     return;
   }
-  if (cmd === "setup" || cmd === "init") {
-    await runSetup(rest);
-    return;
-  }
-  if (cmd === "login") {
-    const page = await getMusicPage();
-    console.log("Flow Music Chrome is open at:", page.url());
-    console.log("Sign in with Google in the Flow Music tab.");
-    await closeBrowser();
+  if (cmd === "setup" || cmd === "init" || cmd === "login") {
+    try {
+      await runSetup(cmd === "login" ? [] : rest);
+    } finally {
+      await closeBrowser();
+    }
     return;
   }
 
-  const manager = new FlowMusicManager();
+  const manager = new FlowMusicManager({ confirm: confirmInTerminal });
   try {
     if (cmd === "status") {
       const detailed = rest.includes("--detailed");
@@ -82,7 +78,7 @@ export async function runCli(argv: string[]): Promise<void> {
         throw new Error("Usage: fast-flow-music-mcp generate <project> '<tracks json>'");
       }
       const tracks: TrackInput[] = JSON.parse(tracksJson);
-      const queued = manager.enqueue(project, tracks);
+      const queued = await manager.enqueue(project, tracks);
       console.log("QUEUED:", JSON.stringify(queued, null, 2));
       for (;;) {
         const res = await manager.wait(undefined, 10);

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { promisify } from "node:util";
 import type { Locator, Page } from "playwright-core";
-import { FLOW_MUSIC_ORIGIN, installNoAutoplayGuard } from "./chrome.js";
+import { FLOW_MUSIC_ORIGIN, installNoAutoplayGuard, requireFlowPage } from "./chrome.js";
 import { formatLengthInput, newSessionFast, type SongCard } from "./driver.js";
 import type { TrackInput } from "./inputs.js";
 
@@ -86,10 +86,12 @@ export async function submitProducer(page: Page, track: TrackInput, title: strin
       throw new Error("Producer opened an existing conversation or draft. No message sent.");
     }
     const message = producerPrompt(track, title);
+    requireFlowPage(page);
     await chat.fill(message);
     const button = page.getByRole("button", { name: "Send message", exact: true });
     await checkUpload(button.click({ trial: true, timeout: 60000 }));
     if (attachment && !await attachment.isVisible()) throw new Error("Attachment lost before submission.");
+    requireFlowPage(page);
     await button.click();
     await page.waitForURL(url => /^\/session\/[0-9a-f-]{36}$/i.test(url.pathname) && url.searchParams.get("side") === "1", { waitUntil: "commit", timeout: 30000 });
     await page.locator("main").getByText(message, { exact: true }).first().waitFor({ timeout: 30000 });
@@ -129,6 +131,7 @@ export async function submitProducer(page: Page, track: TrackInput, title: strin
       page.waitForEvent("filechooser"),
       page.getByRole("menuitem", { name: /^Audio(?: Use.*)?$/i }).click(),
     ]);
+    requireFlowPage(page);
     await chooser.setFiles(file);
     // Flow can briefly show an attachment before rejecting the upload. Stop at
     // the dialog even if the send button becomes enabled underneath it.

@@ -1,20 +1,8 @@
-import { execFile } from "node:child_process";
-import {
-  closeSync,
-  copyFileSync,
-  mkdirSync,
-  mkdtempSync,
-  openSync,
-  readdirSync,
-  readSync,
-  renameSync,
-  rmSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { promisify } from "node:util";
-
-const execFileAsync = promisify(execFile);
+import { closeSync, constants, lstatSync, openSync, readSync } from "node:fs";
+import { copyFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { DOWNLOAD_DIR, OUTPUT_ROOT } from "./chrome.js";
+import type { AudioFormat } from "./driver.js";
 
 export function extensionOf(file: string): string {
   const head = Buffer.alloc(16);
@@ -41,49 +29,40 @@ export function extensionOf(file: string): string {
   return ".bin";
 }
 
-function listFilesRecursive(dir: string): string[] {
-  const out: string[] = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...listFilesRecursive(full));
-    else if (entry.isFile() && !entry.name.startsWith(".")) out.push(full);
+export function projectDir(project: string): string {
+  const name = project.trim().replace(/[^\w.-]+/g, "_");
+  if (!name || name.endsWith(".") || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name)) {
+    throw new Error("Choose a project folder name without a trailing dot or reserved device name.");
   }
-  return out;
+  const dir = resolve(OUTPUT_ROOT, name);
+  if (dirname(dir) !== OUTPUT_ROOT || lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new Error("Project must be a real folder directly under the output directory.");
+  }
+  return dir;
 }
 
-export async function extractZip(zip: string, dest: string): Promise<string[]> {
-  mkdirSync(dest, { recursive: true });
-  try {
-    await execFileAsync("tar", ["-xf", zip, "-C", dest]);
-  } catch {
-    await execFileAsync("unzip", ["-oq", zip, "-d", dest]);
+// Use only Playwright's own temporary file. Keep stem archives intact.
+export async function saveTrack(source: string, targetStem: string, format: AudioFormat): Promise<string> {
+  const dir = dirname(targetStem);
+  if (dirname(resolve(source)) !== DOWNLOAD_DIR || !lstatSync(source).isFile()) {
+    throw new Error("Expected a file from the private download directory.");
   }
-  return listFilesRecursive(dest);
-}
-
-export async function unpackArchive(zip: string, targetStem: string): Promise<string[]> {
-  const work = mkdtempSync(join(tmpdir(), "ffmm-zip-"));
-  try {
-    const files = (await extractZip(zip, work)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-    const out: string[] = [];
-    for (const [i, p] of files.entries()) {
-      const dest = `${targetStem}-stem-${String(i + 1).padStart(2, "0")}${extensionOf(p)}`;
-      moveFile(p, dest);
-      out.push(dest);
+  if (dirname(dir) !== OUTPUT_ROOT || !lstatSync(dir).isDirectory()) {
+    throw new Error("Invalid output project directory.");
+  }
+  const ext = extensionOf(source);
+  const expected = format === "stems" ? ".zip" : "." + format;
+  if (ext !== expected && !(format === "m4a" && ext === ".mp4")) {
+    throw new Error("Flow returned an unexpected file type. No file saved.");
+  }
+  // Existing work can have the same title, even after a restart.
+  for (let i = 0; ; i++) {
+    const target = targetStem + (i ? "-" + i : "") + expected;
+    try {
+      await copyFile(source, target, constants.COPYFILE_EXCL);
+      return target;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
-    moveFile(zip, `${targetStem}.zip`);
-    if (!out.length) throw new Error("Flow Music returned an empty ZIP archive.");
-    return out;
-  } finally {
-    rmSync(work, { recursive: true, force: true });
-  }
-}
-
-export function moveFile(src: string, dest: string): void {
-  try {
-    renameSync(src, dest);
-  } catch {
-    copyFileSync(src, dest);
-    rmSync(src, { force: true });
   }
 }
